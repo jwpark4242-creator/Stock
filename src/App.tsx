@@ -10,10 +10,42 @@ import { ReagentDetailModal } from './components/ReagentDetailModal';
 import { ImportModal } from './components/ImportModal';
 import { ItemFormModal } from './components/ItemFormModal';
 import { DuplicateGroupsModal } from './components/DuplicateGroupsModal';
+import { AuthScreen } from './components/AuthScreen';
+import { SupabaseConfigModal } from './components/SupabaseConfigModal';
+import { getSupabaseClient, getStoredSupabaseConfig } from './lib/supabase';
 
 const LOCAL_STORAGE_KEY = 'REAGENT_INVENTORY_DATA_V1';
 
 export default function App() {
+  const [session, setSession] = useState<any>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
+
+  // Check Supabase session on mount
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) {
+      setAuthLoading(false);
+      return;
+    }
+
+    client.auth.getSession().then(({ data: { session: currentSession } }) => {
+      setSession(currentSession);
+      setAuthLoading(false);
+    }).catch(err => {
+      console.error('Error getting session:', err);
+      setAuthLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = client.auth.onAuthStateChange((_event, currentSession) => {
+      setSession(currentSession);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
   const [reagents, setReagents] = useState<ReagentItem[]>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
@@ -29,7 +61,7 @@ export default function App() {
     return DEFAULT_REAGENTS;
   });
 
-  // Save to localStorage whenever reagents change
+  // Save to localStorage & optionally sync with Supabase if needed
   useEffect(() => {
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(reagents));
@@ -165,58 +197,108 @@ export default function App() {
     }
   };
 
-  const handleImportItems = (newItems: ReagentItem[]) => {
-    setReagents(newItems);
+  const handleAddItem = (item: ReagentItem) => {
+    setReagents(prev => [item, ...prev]);
   };
 
-  const handleSaveItem = (savedItem: ReagentItem) => {
-    const exists = reagents.some(r => r.reagent_id === savedItem.reagent_id);
-    if (exists) {
-      setReagents(reagents.map(r => (r.reagent_id === savedItem.reagent_id ? savedItem : r)));
-    } else {
-      setReagents([savedItem, ...reagents]);
-    }
-    if (selectedItem && selectedItem.reagent_id === savedItem.reagent_id) {
-      // update selected item view
-      const updatedComputed = processReagents(reagents.map(r => r.reagent_id === savedItem.reagent_id ? savedItem : r)).computed.find(i => i.reagent_id === savedItem.reagent_id);
-      if (updatedComputed) setSelectedItem(updatedComputed);
+  const handleUpdateItem = (updated: ReagentItem) => {
+    setReagents(prev => prev.map(r => r.reagent_id === updated.reagent_id ? updated : r));
+    if (selectedItem && selectedItem.reagent_id === updated.reagent_id) {
+      // Re-select updated item
+      const newComputed = processReagents(reagents.map(r => r.reagent_id === updated.reagent_id ? updated : r)).computed;
+      const found = newComputed.find(c => c.reagent_id === updated.reagent_id);
+      if (found) setSelectedItem(found);
     }
   };
 
   const handleDeleteItem = (reagent_id: string) => {
-    setReagents(reagents.filter(r => r.reagent_id !== reagent_id));
-    setSelectedItem(null);
+    if (window.confirm(`시약 ID [${reagent_id}] 항목을 삭제하시겠습니까?`)) {
+      setReagents(prev => prev.filter(r => r.reagent_id !== reagent_id));
+      if (selectedItem?.reagent_id === reagent_id) {
+        setSelectedItem(null);
+      }
+    }
+  };
+
+  const handleImportData = (imported: ReagentItem[]) => {
+    if (imported.length === 0) return;
+    setReagents(prev => {
+      const existingMap = new Map(prev.map(r => [r.reagent_id, r]));
+      imported.forEach(item => {
+        existingMap.set(item.reagent_id, item);
+      });
+      return Array.from(existingMap.values());
+    });
+    setIsImportOpen(false);
   };
 
   const handleCopyOrderList = () => {
-    // F-08: Copy expired, imminent, shortage items tab-separated
-    const orderItems = computed.filter(i => i.expiry_state === '만료' || i.expiry_state === '임박' || i.qty_state === '부족');
+    const orderItems = computed.filter(item => item.warn_rank <= 3);
     if (orderItems.length === 0) {
-      alert('발주 후보 항목(만료·임박·부족)이 없습니다.');
+      alert('발주 대상 항목(만료, 임박, 부족)이 없습니다.');
       return;
     }
 
-    const header = '시약ID\t시약명\tCAS번호\t보관위치\t유효기간상태\t잔량상태\t담당자\n';
-    const rows = orderItems.map(i => `${i.reagent_id}\t${i.reagent_name}\t${i.cas_no}\t${i.location}\t${i.expiry_state}\t${i.qty_state}\t${i.emp_name}`).join('\n');
-    const textToCopy = header + rows;
+    const lines = [
+      '[시약·시료 발주 후보 목록]',
+      `총 ${orderItems.length}개 항목`,
+      '--------------------------------------------------',
+      ...orderItems.map((item, idx) => 
+        `${idx + 1}. [${item.reagent_id}] ${item.reagent_name} (${item.cas_no || 'CAS없음'}) - 상태: ${item.expiry_state}/${item.qty_state}, 잔량: ${item.remain_qty ?? '-'}${item.unit}, 보관: ${item.location}`
+      ),
+      '--------------------------------------------------'
+    ];
 
-    navigator.clipboard.writeText(textToCopy).then(() => {
+    navigator.clipboard.writeText(lines.join('\n')).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopied(false), 2500);
+    }).catch(() => {
+      alert('클립보드 복사에 실패했습니다.');
     });
   };
 
-  const nextGeneratedId = useMemo(() => {
-    const nums = reagents.map(r => {
-      const match = r.reagent_id.match(/RG-(\d+)/);
-      return match ? parseInt(match[1], 10) : 0;
-    });
-    const max = nums.length > 0 ? Math.max(...nums) : 0;
-    return `RG-${String(max + 1).padStart(3, '0')}`;
-  }, [reagents]);
+  const handleLogout = async () => {
+    const client = getSupabaseClient();
+    if (client) {
+      await client.auth.signOut();
+    }
+    setSession(null);
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-center space-y-3">
+          <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
+          <p className="text-sm text-slate-500 font-medium">인증 정보를 확인하는 중입니다...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // If not logged in, show AuthScreen
+  if (!session) {
+    return (
+      <>
+        <AuthScreen
+          onLoginSuccess={(newSession) => setSession(newSession)}
+          onOpenConfig={() => setIsConfigOpen(true)}
+        />
+        {isConfigOpen && (
+          <SupabaseConfigModal
+            onClose={() => setIsConfigOpen(false)}
+            onSaved={() => {
+              // Re-check session or state if needed
+            }}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased pb-12">
+    <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-900">
+      {/* Header */}
       <Header
         onOpenImport={() => setIsImportOpen(true)}
         onOpenAdd={() => {
@@ -226,90 +308,104 @@ export default function App() {
         onOpenDuplicates={() => setIsDuplicatesOpen(true)}
         onResetData={handleResetData}
         onCopyOrderList={handleCopyOrderList}
-        duplicateCount={duplicateGroups.length}
+        onOpenConfig={() => setIsConfigOpen(true)}
+        onLogout={handleLogout}
+        userEmail={session?.user?.email}
+        duplicateCount={counts.duplicate}
         copied={copied}
       />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
-        {/* Dashboard Metric Summary Cards */}
+      {/* Main Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Dashboard Stat Cards */}
         <DashboardCards
           counts={counts}
           currentFilter={filterState.statusFilter}
-          onSelectFilter={val => setFilterState({ ...filterState, statusFilter: val as any })}
+          onSelectStatusFilter={(st) => setFilterState(prev => ({ ...prev, statusFilter: st }))}
         />
 
-        {/* Filter & Search Bar */}
+        {/* Filter and Search Bar */}
         <FilterBar
           filterState={filterState}
-          onChangeFilter={(key, value) => {
-            if (key === 'hazard_filter') {
-              setFilterState({ ...filterState, hazardFilter: value });
-            } else if (key === 'storage_temp') {
-              setFilterState({ ...filterState, storageFilter: value });
-            } else {
-              setFilterState({ ...filterState, [key]: value });
-            }
-          }}
-          onResetFilters={() =>
-            setFilterState({
-              search: '',
-              statusFilter: 'ALL',
-              hazardFilter: 'ALL',
-              storageFilter: 'ALL',
-              labFilter: 'ALL',
-              sortBy: 'default'
-            })
-          }
-          totalCount={reagents.length}
+          onFilterChange={(updater) => setFilterState(prev => ({ ...prev, ...updater }))}
+          totalCount={counts.total}
           filteredCount={filteredItems.length}
         />
 
         {/* Reagent Table */}
         <ReagentTable
           items={filteredItems}
-          onSelectItem={item => setSelectedItem(item)}
+          onSelectRow={(item) => setSelectedItem(item)}
+          onEditRow={(item) => {
+            setEditingItem(item);
+            setIsAddOpen(true);
+          }}
+          onDeleteRow={handleDeleteItem}
         />
       </main>
+
+      {/* Footer */}
+      <footer className="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-400">
+        시약·시료 재고 및 위험물 관리시스템 &copy; 2026. Powered by Supabase & React.
+      </footer>
 
       {/* Modals */}
       {selectedItem && (
         <ReagentDetailModal
           item={selectedItem}
           onClose={() => setSelectedItem(null)}
-          onEdit={item => {
+          onEdit={(item) => {
+            setSelectedItem(null);
             setEditingItem(item);
             setIsAddOpen(true);
           }}
-          onDelete={handleDeleteItem}
+          onDelete={(id) => {
+            setSelectedItem(null);
+            handleDeleteItem(id);
+          }}
         />
       )}
 
       {isImportOpen && (
         <ImportModal
           onClose={() => setIsImportOpen(false)}
-          onImportItems={handleImportItems}
+          onImport={handleImportData}
         />
       )}
 
       {isAddOpen && (
         <ItemFormModal
-          initialItem={editingItem}
+          existingItem={editingItem}
           onClose={() => {
             setIsAddOpen(false);
             setEditingItem(null);
           }}
-          onSave={handleSaveItem}
-          nextId={nextGeneratedId}
+          onSave={(item) => {
+            if (editingItem) {
+              handleUpdateItem(item);
+            } else {
+              handleAddItem(item);
+            }
+          }}
         />
       )}
 
       {isDuplicatesOpen && (
         <DuplicateGroupsModal
-          groups={duplicateGroups}
+          duplicateGroups={duplicateGroups}
           onClose={() => setIsDuplicatesOpen(false)}
-          onSelectItem={id => {
-            const found = computed.find(i => i.reagent_id === id);
-            if (found) setSelectedItem(found);
+          onSelectItem={(item) => {
+            setIsDuplicatesOpen(false);
+            setSelectedItem(item);
+          }}
+        />
+      )}
+
+      {isConfigOpen && (
+        <SupabaseConfigModal
+          onClose={() => setIsConfigOpen(false)}
+          onSaved={() => {
+            setIsConfigOpen(false);
           }}
         />
       )}

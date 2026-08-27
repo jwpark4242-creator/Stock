@@ -1,5 +1,5 @@
 import React from 'react';
-import { FlaskConical, Upload, Plus, AlertTriangle, RefreshCw, Copy, Check } from 'lucide-react';
+import { FlaskConical, Upload, Plus, AlertTriangle, RefreshCw, Copy, Check, LogOut, Key, User } from 'lucide-react';
 import { BASE_DATE_STR } from '../utils/reagentUtils';
 
 interface HeaderProps {
@@ -8,6 +8,9 @@ interface HeaderProps {
   onOpenDuplicates: () => void;
   onResetData: () => void;
   onCopyOrderList: () => void;
+  onOpenConfig: () => void;
+  onLogout: () => void;
+  userEmail?: string;
   duplicateCount: number;
   copied: boolean;
 }
@@ -18,6 +21,9 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDuplicates,
   onResetData,
   onCopyOrderList,
+  onOpenConfig,
+  onLogout,
+  userEmail,
   duplicateCount,
   copied
 }) => {
@@ -40,6 +46,21 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         <div className="flex items-center space-x-2 sm:space-x-3">
+          {userEmail && (
+            <div className="hidden lg:flex items-center space-x-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
+              <User className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="font-medium max-w-[140px] truncate">{userEmail}</span>
+            </div>
+          )}
+
+          <button
+            onClick={onOpenConfig}
+            title="Supabase 설정"
+            className="p-1.5 rounded-lg text-slate-700 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+          >
+            <Key className="w-4 h-4" />
+          </button>
+
           {duplicateCount > 0 && (
             <button
               onClick={onOpenDuplicates}
@@ -81,6 +102,14 @@ export const Header: React.FC<HeaderProps> = ({
             className="p-1.5 rounded-lg text-slate-700 hover:text-slate-900 hover:bg-slate-100 transition-colors"
           >
             <RefreshCw className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={onLogout}
+            title="로그아웃"
+            className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 transition-colors ml-1"
+          >
+            <LogOut className="w-4 h-4" />
           </button>
         </div>
       </div>
