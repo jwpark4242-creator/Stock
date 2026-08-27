@@ -1,0 +1,6 @@
+{
+  "name": "시약·시료 재고 관리대장",
+  "description": "유효기간 임박, 잔량 부족, 데이터 오류, 중복 등록 후보를 자동 판정하고 위험물 등급 및 보관조건을 관리하는 시약 재고 관리대장",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
